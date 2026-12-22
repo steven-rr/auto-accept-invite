@@ -232,6 +232,7 @@ function game.click_group(id, button)
 end
 
 function game.setup(flavor)
+    game.flavor = flavor
     game.known_events = { PLAYER_LOGIN = true, PARTY_INVITE_REQUEST = true, GROUP_ROSTER_UPDATE = true,
                           LFG_ROLE_CHECK_SHOW = true }
     game.roles = { false, false, false, true }       -- leader, tank, healer, damage
@@ -298,9 +299,25 @@ def printed(game):
     return [game.printed[i] for i in range(1, len(game.printed) + 1)]
 
 
-def invite(game, inviter="Bob", guid="Player-1-BOB"):
-    # The game's arguments: name, three role flags, same realm, several roles allowed, the inviter's GUID.
-    game.fire("PARTY_INVITE_REQUEST", inviter, False, False, False, True, False, guid)
+# The values the game sends with an invite, in the order each game version sends them. Retail and
+# Forever also say whether the inviter is on another shard, which puts the GUID 8th there: both were
+# read in game with "/api search partyinviterequest", on 12.1.7 and on 1.60.1. The Classic order, with
+# the GUID 7th, is the documented one for Classic Era, Burning Crusade Classic Anniversary and Mists
+# of Pandaria Classic, and has not been read in game.
+CLASSIC_ORDER = ("name", "isTank", "isHealer", "isDamage", "isNativeRealm",
+                 "allowMultipleRoles", "inviterGUID", "questSessionActive")
+RETAIL_ORDER = ("name", "isTank", "isHealer", "isDamage", "isNativeRealm", "isCrossShard",
+                "allowMultipleRoles", "inviterGUID", "questSessionActive")
+INVITE_ORDER = {"retail": RETAIL_ORDER, "mists": CLASSIC_ORDER, "era": CLASSIC_ORDER}
+
+
+def invite(game, inviter="Bob", guid="Player-1-BOB", order=None):
+    """An invite arrives, with its values in the order this flavor's game sends them.
+
+    order: another order to send them in, for a game version that is not this flavor's.
+    """
+    sent = {"name": inviter, "isNativeRealm": True, "inviterGUID": guid}  # the rest are false
+    game.fire("PARTY_INVITE_REQUEST", *[sent.get(name, False) for name in order or INVITE_ORDER[game.flavor]])
 
 
 def join(game):
@@ -436,6 +453,21 @@ def accepts_only_from_the_people_picked_in_the_options():
                 invite(game, "Someone", guid)
                 got.append(game.count("AcceptGroup") == 1)
             assert tuple(got) == expected, "%s, from %s: %s" % (flavor, whose or "everyone", got)
+
+
+@check
+def finds_the_inviter_wherever_the_game_version_puts_the_guid():
+    # A patch can move the GUID, as one did on Retail, and a Classic patch may follow. Whose invite
+    # it is must not depend on the GUID's place: every flavor gets both orders, and one with a value
+    # more in front of the GUID than any game version sends today.
+    one_more = RETAIL_ORDER[:6] + ("somethingAPatchAdds",) + RETAIL_ORDER[6:]
+    for flavor in FLAVORS:
+        for order in (CLASSIC_ORDER, RETAIL_ORDER, one_more):
+            for guid, welcome in ((FRIEND, True), (BATTLE_NET_FRIEND, True), (GUILD_MATE, True), (STRANGER, False)):
+                lua, game = load_with_people(flavor, {"from": "FRIENDS_GUILD"})
+                invite(game, "Someone", guid, order)
+                assert (game.count("AcceptGroup") == 1) == welcome, \
+                    "%s, GUID as value %d, from %s" % (flavor, order.index("inviterGUID") + 1, guid)
 
 
 @check

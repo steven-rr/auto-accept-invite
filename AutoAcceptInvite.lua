@@ -123,6 +123,23 @@ local function IsGuildMate(guid)
 	return IsGuildMember ~= nil and IsGuildMember(guid) and true or false
 end
 
+-- The inviter's GUID, out of the values the game sends with an invite: the
+-- inviter's name, true/false values about the invite, the GUID, and more
+-- true/false values. How many come before the GUID differs between game
+-- versions. Retail and Forever also say whether the inviter is on another
+-- shard, which makes the GUID the 8th value there and the 7th on the Classic
+-- versions, and a patch can add one more. So it is found by what it is, not by
+-- counting: the first text after the name. Nil when the game gives no GUID, or
+-- one that addons may not read (a "secret" value).
+local function InviterGUID(...)
+	for i = 2, select("#", ...) do
+		local value = select(i, ...)
+		if not (issecretvalue and issecretvalue(value)) and type(value) == "string" then
+			return value
+		end
+	end
+end
+
 -- Whether an invite from this player is one to accept. When the game gives no
 -- GUID, or one that addons may not read, only "everyone" accepts.
 local function IsWelcome(guid)
@@ -534,9 +551,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
 	elseif event == "PARTY_INVITE_REQUEST" then
 		if not IsEnabled() then return end
 
-		local inviter, _, _, _, _, _, inviterGUID = ...
+		local inviter = ...
 		-- An invite from someone the options leave out gets the normal popup.
-		if not IsWelcome(inviterGUID) then return end
+		if not IsWelcome(InviterGUID(...)) then return end
 
 		-- On retail the inviter's name can be a "secret" value that addons may
 		-- not read; only print it when it is a normal string.
