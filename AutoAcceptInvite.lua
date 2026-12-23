@@ -529,7 +529,9 @@ end
 -- Accepting invites and answering role windows
 ------------------------------------------------------------------------
 
-local frame = CreateFrame("Frame")
+-- The frame has a name so that the in-game self-test (tests/ingame) can hand
+-- it pretend invites. Nothing else goes by the name.
+local frame = CreateFrame("Frame", "AutoAcceptInviteFrame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("PARTY_INVITE_REQUEST")
 
