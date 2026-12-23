@@ -7,8 +7,13 @@ Usage:
 
 Only the files the game loads are copied. A copy made this way replaces the
 one the CurseForge app installed, until the app updates the addon again.
+
+The in-game self-test is copied along with it, as an addon of its own:
+AutoAcceptInviteTest. In the game, /aaitest hands the addon pretend invites
+and says what it did with each. A release never contains it.
 """
 import os
+import re
 import shutil
 import sys
 
@@ -16,6 +21,10 @@ ADDON_NAME = "AutoAcceptInvite"
 ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
 WOW = r"C:\Program Files (x86)\World of Warcraft"
 FILES = ["AutoAcceptInvite.toc", "AutoAcceptInvite.lua", "icon.tga"]
+
+# The in-game self-test: where it is kept here, and the addon it becomes in the game.
+TEST_NAME = "AutoAcceptInviteTest"
+TEST_DIR = os.path.join(ADDON_DIR, "tests", "ingame")
 
 # What to type, and the game folder it means.
 GAMES = {
@@ -28,6 +37,22 @@ GAMES = {
     "forever": "_forever_",
 }
 
+INTERFACE_LINE = re.compile(r"^## Interface:.*$", re.M)
+
+
+def test_toc():
+    """The self-test's TOC, listing the same game versions as the addon's own.
+
+    The game leaves an addon out when its TOC does not list the game's version,
+    and the addon's TOC is the one kept up to date.
+    """
+    with open(os.path.join(ADDON_DIR, ADDON_NAME + ".toc"), encoding="utf-8") as toc:
+        versions = INTERFACE_LINE.search(toc.read())
+    if not versions:
+        sys.exit("No '## Interface:' line found in %s.toc. Nothing was copied." % ADDON_NAME)
+    with open(os.path.join(TEST_DIR, TEST_NAME + ".toc"), encoding="utf-8") as toc:
+        return INTERFACE_LINE.sub(lambda line: versions.group(0), toc.read(), count=1)
+
 
 def deploy(game):
     addons = os.path.join(WOW, GAMES[game], "Interface", "AddOns")
@@ -38,7 +63,13 @@ def deploy(game):
     os.makedirs(target, exist_ok=True)
     for name in FILES:
         shutil.copy2(os.path.join(ADDON_DIR, name), os.path.join(target, name))
-    print("%-12s %s" % (game, target))
+
+    test = os.path.join(addons, TEST_NAME)
+    os.makedirs(test, exist_ok=True)
+    shutil.copy2(os.path.join(TEST_DIR, TEST_NAME + ".lua"), os.path.join(test, TEST_NAME + ".lua"))
+    with open(os.path.join(test, TEST_NAME + ".toc"), "w", encoding="utf-8") as toc:
+        toc.write(test_toc())
+    print("%-12s %s, and the self-test next to it" % (game, target))
 
 
 def main():

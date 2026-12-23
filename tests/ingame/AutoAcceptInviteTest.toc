@@ -1,0 +1,10 @@
+## Interface: 0
+## Title: AutoAcceptInvite |cff999999self-test|r
+## Notes: Checks AutoAcceptInvite inside the game with pretend invites: /aaitest. For development, not part of the released addon.
+## OptionalDeps: AutoAcceptInvite
+## X-Category: Development Tools
+
+# deploy.py copies this into the game and writes the Interface line above from
+# AutoAcceptInvite.toc, so the two always list the same game versions.
+
+AutoAcceptInviteTest.lua

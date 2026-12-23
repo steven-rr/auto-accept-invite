@@ -5,7 +5,9 @@ game's API. Each check starts from a fresh load, fires the events the game
 would fire, and looks at which game functions the addon called.
 
 This checks the addon's own logic. It cannot show that the real game behaves
-the way the stand-in does, so it does not replace a test in game.
+the way the stand-in does, so it does not replace a test in game. For that
+there is the in-game self-test in tests/ingame, which deploy.py copies into the
+game: /aaitest there. The self-test's own logic is checked here too.
 
 Needs the `lupa` package:  pip install lupa
 Usage:                     python tests/run.py
@@ -15,7 +17,9 @@ import sys
 
 from lupa import lua51
 
-ADDON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "AutoAcceptInvite.lua")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ADDON = os.path.join(ROOT, "AutoAcceptInvite.lua")
+SELF_TEST = os.path.join(ROOT, "tests", "ingame", "AutoAcceptInviteTest.lua")
 
 # The stand-in for the game. `game` holds what a check sets up and what the addon did.
 STAND_IN = r"""
@@ -34,6 +38,7 @@ function methods:RegisterEvent(event)
     self.events[event] = true
 end
 function methods:UnregisterEvent(event) self.events[event] = nil end
+function methods:IsEventRegistered(event) return self.events[event] == true end
 function methods:CreateFontString()
     local text = game.widget()
     text.parent = self
@@ -56,6 +61,8 @@ end
 function CreateFrame(kind, name, parent, template)
     local w = game.widget()
     w.kind, w.template = kind, template
+    -- As in the game, a frame created with a name is a global of that name.
+    if name then _G[name] = w end
     return w
 end
 
@@ -217,14 +224,73 @@ function game.new_group_list()
     end
 end
 
--- The game's way for an addon to run its own function after one of the game's.
-function hooksecurefunc(name, hook)
-    local original = _G[name]
-    _G[name] = function(...)
-        original(...)
+-- The game's way for an addon to run its own function after one of the game's:
+-- a global one by its name, or one in a table such as C_FriendList. Whoever
+-- calls the game's function still gets what it returns.
+function hooksecurefunc(where, name, hook)
+    if type(where) ~= "table" then where, name, hook = _G, where, name end
+    local original = where[name]
+    where[name] = function(...)
+        local count, results = (function(...) return select("#", ...), { ... } end)(original(...))
         hook(...)
+        return unpack(results, 1, count)
     end
 end
+
+-- What the in-game self-test reads: who the player is, and who is on the lists
+-- that make someone a guild member or a friend. A check fills the lists.
+game.me = "Player-1-00000001"
+function UnitGUID(unit) if unit == "player" then return game.me end end
+game.in_guild = false
+game.roster = {}            -- the GUID of each guild member the game lists
+function IsInGuild() return game.in_guild end
+function GetNumGuildMembers() return #game.roster end
+-- As in the game, a member's GUID is one of many values, and the name comes first.
+function GetGuildRosterInfo(index)
+    local guid = game.roster[index]
+    if guid then
+        return "Member" .. index, "Rank", 1, 80, "Mage", "Zone", "", "", true, 0, "MAGE", 0, 0, false, false, 0, guid
+    end
+end
+function GuildRoster() called("GuildRoster") end
+game.friend_list = {}       -- the GUID of each character on the friends list
+C_FriendList.GetNumFriends = function() return #game.friend_list end
+C_FriendList.GetFriendInfoByIndex = function(index)
+    local guid = game.friend_list[index]
+    if guid then return { guid = guid, name = "Friend" .. index, connected = true } end
+end
+game.battle_net_list = {}   -- per Battle.net friend: { guid =, online =, program =, project = }
+BNET_CLIENT_WOW, WOW_PROJECT_ID = "WoW", 1
+function BNGetNumFriends() return #game.battle_net_list, 0 end
+C_BattleNet.GetFriendAccountInfo = function(index)
+    local friend = game.battle_net_list[index]
+    if friend then
+        return { isFriend = true, gameAccountInfo = { isOnline = friend.online, clientProgram = friend.program,
+                 wowProjectID = friend.project, characterName = "Pal" .. index, playerGuid = friend.guid } }
+    end
+end
+function GetBuildInfo() return "12.1.7", "71586", "Dec 1 2026", 120107 end
+-- game.popup_on_screen: the popup the player has not answered yet, such as "PARTY_INVITE".
+function StaticPopup_Visible(which) if game.popup_on_screen == which then return which end end
+
+-- The game's own description of its events, which "/api" shows. It is loaded
+-- only when asked for. game.invite_payload: the values of an invite as this
+-- game version documents them. game.no_documentation: it cannot be loaded.
+function game.load_documentation()
+    if game.no_documentation then return end
+    APIDocumentation = { events = {
+        { Name = "PlayerLogin", Type = "Event", LiteralName = "PLAYER_LOGIN" },
+        { Name = "PartyInviteRequest", Type = "Event", LiteralName = "PARTY_INVITE_REQUEST",
+          Payload = game.invite_payload },
+    } }
+end
+C_AddOns = {
+    GetAddOnMetadata = function(addon, field) return "1.1.2" end,
+    LoadAddOn = function(addon)
+        called("C_AddOns.LoadAddOn", addon)
+        if addon == "Blizzard_APIDocumentationGenerated" then game.load_documentation() end
+    end,
+}
 
 -- The player's click on a group in the list.
 function game.click_group(id, button)
@@ -254,6 +320,8 @@ function game.setup(flavor)
             OpenToCategory = function(id) called("Settings.OpenToCategory", id) end,
         }
         LFGInvitePopup = { name = "LFGInvitePopup" }
+        -- Retail's own way to load its documentation. Without it, the addon holding it is loaded by name.
+        function APIDocumentation_LoadUI() called("APIDocumentation_LoadUI"); game.load_documentation() end
         LFGListApplicationDialog = game.new_sign_up_window()
         game.new_group_list()
         function issecretvalue(value) return value == game.secret end
@@ -274,23 +342,32 @@ FLAVORS = ("retail", "mists", "era")
 PER_CHARACTER = ("role",)
 
 
-def load(flavor, saved=None):
+def read(path):
+    with open(path, encoding="utf-8") as source:
+        return source.read()
+
+
+def load(flavor, saved=None, addon=None, self_test=False):
     """A fresh game of the given flavor with the addon loaded and the player logged in.
 
     saved: the settings left from an earlier session, each going to where the
     addon keeps it (the account's or this character's).
+    addon: the addon's source to load in place of the file; "" for no addon at all.
+    self_test: load the in-game self-test too, as deploy.py installs it next to the addon.
     """
     lua = lua51.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(STAND_IN)
     game = lua.globals().game
     game.setup(flavor)
+    game.invite_payload = lua.table_from([lua.table_from(value) for value in documented(INVITE_ORDER[flavor])])
     if saved is not None:
         lua.globals().AutoAcceptInviteDB = lua.table_from({k: v for k, v in saved.items() if k not in PER_CHARACTER})
         character = {k: v for k, v in saved.items() if k in PER_CHARACTER}
         if character:
             lua.globals().AutoAcceptInviteCharDB = lua.table_from(character)
-    with open(ADDON, encoding="utf-8") as source:
-        lua.execute(source.read())
+    lua.execute(read(ADDON) if addon is None else addon)
+    if self_test:
+        lua.execute(read(SELF_TEST))
     game.fire("PLAYER_LOGIN")
     return lua, game
 
@@ -309,6 +386,12 @@ CLASSIC_ORDER = ("name", "isTank", "isHealer", "isDamage", "isNativeRealm",
 RETAIL_ORDER = ("name", "isTank", "isHealer", "isDamage", "isNativeRealm", "isCrossShard",
                 "allowMultipleRoles", "inviterGUID", "questSessionActive")
 INVITE_ORDER = {"retail": RETAIL_ORDER, "mists": CLASSIC_ORDER, "era": CLASSIC_ORDER}
+
+
+def documented(order):
+    """An invite's values the way the game's own documentation lists them, which "/api" shows."""
+    kinds = {"name": "cstring", "inviterGUID": "WOWGUID"}  # the rest are true/false
+    return [{"Name": name, "Type": kinds.get(name, "bool"), "Nilable": False} for name in order]
 
 
 def invite(game, inviter="Bob", guid="Player-1-BOB", order=None):
@@ -1061,6 +1144,182 @@ def the_role_to_queue_as_is_kept_per_character():
     game.spec_role = "HEALER"
     role_check(game)
     assert args(game, "SetLFGRoles") == (False, False, True, False), "this character goes by its own specialization"
+
+# The in-game self-test (tests/ingame), run here against the stand-in. Players of the form the game
+# gives a GUID: "Player-", the realm's number, and a number in hexadecimal.
+MEMBER, PAL, BATTLE_NET_PAL = "Player-1-0000000A", "Player-1-0000000B", "Player-1-0000000C"
+
+
+def load_for_self_test(flavor, saved=None, addon=None, people=True):
+    """A fresh game with the addon and its in-game self-test.
+
+    people: the character is in a guild with one other member, and has a friend and a Battle.net
+    friend who is playing. Without, it has no guild and no friends at all.
+    """
+    lua, game = load(flavor, saved, addon, self_test=True)
+    if people:
+        game.in_guild = True
+        game.roster = lua.table_from([game.me, MEMBER])
+        game.guild[game.me], game.guild[MEMBER] = True, True
+        game.friend_list = lua.table_from([PAL])
+        game.friends[PAL] = True
+        game.battle_net_list = lua.table_from(
+            [lua.table_from({"guid": BATTLE_NET_PAL, "online": True, "program": "WoW", "project": 1})])
+        game.battle_net_friends[BATTLE_NET_PAL] = True
+    return lua, game
+
+
+def self_test(lua, game):
+    """Type /aaitest in the game. Returns the lines it printed."""
+    before = len(printed(game))
+    lua.globals().SlashCmdList["AUTOACCEPTINVITETEST"]("")
+    return printed(game)[before:]
+
+
+def failures(lines):
+    return [line for line in lines if "FAIL" in line or "failed" in line or "error" in line]
+
+
+def addon_before_the_fix():
+    """The addon as it was before 1.1.2: it took the 7th value of an invite for the inviter's GUID."""
+    fixed = "if not IsWelcome(InviterGUID(...)) then return end"
+    source = read(ADDON)
+    assert fixed in source, "the line this stands on has changed"
+    return source.replace(fixed, "if not IsWelcome((select(7, ...))) then return end")
+
+
+@check
+def the_in_game_self_test_passes_on_every_flavor():
+    for flavor, place in (("retail", "8th"), ("mists", "7th"), ("era", "7th")):
+        lua, game = load_for_self_test(flavor)
+        assert printed(game) == [] and game.count("AcceptGroup") == 0, "it does nothing until asked"
+        lines = self_test(lua, game)
+        text = "\n".join(lines)
+        assert failures(lines) == [], "%s:\n%s" % (flavor, text)
+        assert "with the inviter's ID %s." % place in text, "%s:\n%s" % (flavor, text)
+        for who in ("a stranger:", "a guild member (Member2):", "a friend (Friend1):", "a Battle.net friend (Pal1):",
+                    "switched off"):
+            assert [line for line in lines if "ok" in line and who in line], "%s, %s:\n%s" % (flavor, who, text)
+        assert "all 14 checks passed" in lines[-1], "%s:\n%s" % (flavor, text)
+
+
+@check
+def the_in_game_self_test_catches_an_addon_that_looks_for_the_guid_in_the_wrong_place():
+    # The bug 1.1.2 fixed: the 7th value of an invite taken for the GUID, which Retail sends 8th.
+    for people in (True, False):  # it shows on a character with no guild and no friends too
+        lua, game = load_for_self_test("retail", addon=addon_before_the_fix(), people=people)
+        lines = self_test(lua, game)
+        assert [line for line in lines if "FAIL" in line and "a stranger" in line
+                and "never asked the game who the inviter is" in line], "\n".join(lines)
+        assert "checks failed" in lines[-1]
+    lua, game = load_for_self_test("era", addon=addon_before_the_fix())  # where the GUID is 7th, that addon was right
+    assert failures(self_test(lua, game)) == []
+
+
+@check
+def the_in_game_self_test_needs_no_guild_and_no_friends():
+    lua, game = load_for_self_test("retail", people=False)
+    lines = self_test(lua, game)
+    assert failures(lines) == [], "\n".join(lines)
+    assert len([line for line in lines if "skip" in line]) == 3, "\n".join(lines)
+    assert [line for line in lines if "ok" in line and "a stranger" in line]
+    assert "all 5 checks passed" in lines[-1]
+
+
+@check
+def the_in_game_self_test_leaves_the_settings_and_the_addon_as_they_were():
+    lua, game = load_for_self_test("retail", {"from": "GUILD", "quiet": False})
+    db = lua.globals().AutoAcceptInviteDB
+    lines = self_test(lua, game)
+    assert (db["from"], db.disabled, db.evenInQueue, db.quiet) == ("GUILD", None, None, False)
+    assert not [line for line in lines if "accepted invite" in line], "the addon itself says nothing meanwhile"
+    join(game)
+    assert game.count("StaticPopup_Hide") == 0, "the addon is not left waiting to have joined a group"
+
+    invite(game, "Guildie", MEMBER)  # a real invite afterwards is handled as ever, first-time hint included
+    assert printed(game)[-1].endswith("accepted invite from Guildie. /aai options to change this.")
+    self_test(lua, game)
+    join(game)
+    assert game.last("StaticPopup_Hide")[1] == "PARTY_INVITE", "a real invite accepted just before is still waited for"
+
+
+@check
+def the_in_game_self_test_puts_the_settings_back_when_the_addon_stops_with_an_error():
+    lua, game = load_for_self_test("retail", {"from": "FRIENDS"})
+    lua.execute('function IsGuildMember() error("the game changed this function") end')
+    lines = self_test(lua, game)
+    assert [line for line in lines if "FAIL" in line and "stopped with an error" in line
+            and "the game changed this function" in line], "\n".join(lines)
+    db = lua.globals().AutoAcceptInviteDB
+    assert (db["from"], db.disabled, db.evenInQueue, db.quiet) == ("FRIENDS", None, None, None)
+
+
+@check
+def the_in_game_self_test_says_so_when_it_cannot_run():
+    lua, game = load_for_self_test("retail", addon="")  # the addon is not there
+    lines = self_test(lua, game)
+    assert len(lines) == 1 and "AutoAcceptInvite is not loaded" in lines[0], lines
+
+    lua, game = load_for_self_test("retail")
+    game.popup_on_screen = "PARTY_INVITE"  # a real invite, left for the player
+    lines = self_test(lua, game)
+    assert len(lines) == 1 and "Answer it first" in lines[0], lines
+    assert game.count("AcceptGroup") == 0, "a pretend invite that is accepted would accept the real one too"
+
+
+@check
+def the_in_game_self_test_tries_both_known_layouts_when_the_game_documents_none():
+    lua, game = load_for_self_test("retail")
+    game.no_documentation = True
+    lines = self_test(lua, game)
+    assert failures(lines) == [], "\n".join(lines)
+    assert "could not be read" in lines[1] and "all 27 checks passed" in lines[-1], "\n".join(lines)
+
+    lua, game = load_for_self_test("retail", addon=addon_before_the_fix())
+    game.no_documentation = True
+    lines = self_test(lua, game)
+    eighth = [number for number, line in enumerate(lines) if "8th value" in line][0]
+    assert not [line for line in lines[:eighth] if "FAIL" in line], "with the GUID 7th, that addon was right"
+    assert [line for line in lines[eighth:] if "FAIL" in line], "with the GUID 8th, it was not"
+
+
+@check
+def the_in_game_self_test_catches_a_game_that_no_longer_knows_a_guild_member():
+    lua, game = load_for_self_test("retail")
+    game.guild[MEMBER] = False  # say a patch changed the function the addon asks
+    lines = self_test(lua, game)
+    assert [line for line in lines if "FAIL" in line and "a guild member" in line and "Guild members only" in line
+            and "should have been accepted" in line], "\n".join(lines)
+    assert "2 of 14 checks failed" in lines[-1]
+
+
+@check
+def the_in_game_self_test_asks_for_the_guilds_member_list_when_it_has_not_arrived():
+    lua, game = load_for_self_test("mists", people=False)
+    game.in_guild = True
+    lines = self_test(lua, game)
+    assert game.count("GuildRoster") == 1
+    assert [line for line in lines if "skip" in line and "a guild member" in line and "again in a moment" in line]
+
+    game.roster = lua.table_from([game.me])  # it arrived, and this character is the guild's only member
+    game.guild[game.me] = True
+    lines = self_test(lua, game)
+    assert [line for line in lines if "ok" in line and "a guild member (you, the only member listed)" in line]
+    assert failures(lines) == [], "\n".join(lines)
+
+
+@check
+def the_self_test_is_installed_for_the_addons_game_versions_and_left_out_of_a_release():
+    sys.path.insert(0, ROOT)
+    sys.dont_write_bytecode = True  # importing deploy.py must not leave a __pycache__ folder in the repository
+    import deploy
+
+    versions = [line for line in read(os.path.join(ROOT, "AutoAcceptInvite.toc")).splitlines()
+                if line.startswith("## Interface:")]
+    installed = deploy.test_toc().splitlines()
+    assert len(versions) == 1 and versions[0] in installed, "the game leaves out an addon that does not list its version"
+    assert "AutoAcceptInviteTest.lua" in installed
+    assert "  - tests" in read(os.path.join(ROOT, ".pkgmeta")).splitlines(), "the packager must leave the tests folder out"
 
 
 def main():
