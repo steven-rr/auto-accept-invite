@@ -1,9 +1,10 @@
 """Copy the addon from this folder into the game, to test it before a release.
 
 Usage:
-    python deploy.py            into retail
-    python deploy.py ptr        into the retail test realm
-    python deploy.py all        into every installed game version
+    python deploy.py                into retail
+    python deploy.py ptr            into the retail test realm
+    python deploy.py classicbeta    into the classic test realm
+    python deploy.py all            into every installed game version
 
 Only the files the game loads are copied. A copy made this way replaces the
 one the CurseForge app installed, until the app updates the addon again.
@@ -35,6 +36,7 @@ GAMES = {
     "anniversary": "_anniversary_",
     "mists": "_classic_",
     "forever": "_forever_",
+    "classicbeta": "_classic_beta_",  # a test realm; in December 2026 it carries Forever's next patch
 }
 
 INTERFACE_LINE = re.compile(r"^## Interface:.*$", re.M)
